@@ -1,0 +1,49 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+displayName: Java
+description: JDKs of a chosen vendor and an optional Maven for sbx-stack sandboxes, chosen at create time. Of use when the agent builds or tests a Java project, or a Maven build fails
+kind: mixin
+version: "0.1.0"
+
+args:
+  javaVersions:
+    default: "25"
+    pattern: '^[0-9][0-9.]*(\+[0-9]+)?(,[0-9][0-9.]*(\+[0-9]+)?)*$'
+    description: "Comma list of Java versions: a feature version (21) takes the newest GA release, an exact version (25.0.1+8) keeps one. The first is the default"
+  distribution:
+    default: temurin
+    enum: [temurin, zulu, graalvm_community, sap_machine, microsoft]
+    description: The vendor of every JDK of the list
+  mavenVersion:
+    default: ""
+    pattern: '^([0-9]+\.[0-9]+\.[0-9]+)?$'
+    description: "Empty: the Maven wrapper only. An exact version (3.9.11): a system mvn too"
+  javaHome:
+    default: /opt/java/current
+    enum: [/opt/java/current]
+    description: Sets JAVA_HOME in the sandbox; not meant to change
+    env: JAVA_HOME
+
+capabilities:
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: /usr/local/bin/sbx-java-install '${{ kit.args.javaVersions }}' '${{ kit.args.distribution }}' '${{ kit.args.mavenVersion }}'
+          user: "0"
+          description: Each JDK of javaVersions through the foojay Disco API, sha256 checked; kept when already there
+
+  - type: com.docker.sandbox/network-policy@2
+    config:
+      # Every vendor host is open at install for every project with the kit: an arg cannot switch a rule (F38).
+      install:
+        allow:
+          - hosts: [api.foojay.io]                                              # version -> download and checksum
+            methods: [GET, HEAD]
+          - hosts: [github.com, release-assets.githubusercontent.com]          # temurin, graalvm_community, sap_machine
+            methods: [GET, HEAD]
+          - hosts: [cdn.azul.com]                                               # zulu
+            methods: [GET, HEAD]
+          - hosts: [aka.ms, download.visualstudio.microsoft.com]               # microsoft
+            methods: [GET, HEAD]
+          - hosts: [repo.maven.apache.org]                                      # the system Maven
+            methods: [GET, HEAD]

@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# sbx-java-install <javaVersions> <distribution> <mavenVersion>: the install hook of sbx-kit-java, as root.
+# Resolves each entry of the comma list through the foojay Disco API, downloads the JDK, checks its sha256 and
+# installs it at /opt/java/<distribution>-<java_version>. A JDK that is already there is kept. Any failure exits
+# non-zero, so the create fails: a JDK of unknown content is never installed.
+set -euo pipefail
+
+versions=${1:?usage: sbx-java-install <javaVersions> <distribution> <mavenVersion>}
+dist=${2:?usage: sbx-java-install <javaVersions> <distribution> <mavenVersion>}
+
+api=https://api.foojay.io/disco/v3.0
+root=/opt/java
+log_file=/var/log/sbx-java.log
+tmp=
+
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$log_file" >&2; }
+
+die() {
+  log "error: $*"
+  exit 1
+}
+
+cleanup() { [ -z "$tmp" ] || rm -rf "$tmp"; }
+trap cleanup EXIT
+
+# the agent's hooks write to the same log
+touch "$log_file"
+chown 0:1000 "$log_file"
+chmod 0664 "$log_file"
+mkdir -p "$root"
+
+# package_of <entry>: the package of the Disco API as JSON, or nothing.
+# A feature version (21) takes the newest GA release; an exact version (21.0.5+11) must match it.
+package_of() {
+  local entry=$1 q latest='' exact=true
+  if [[ $entry =~ ^[0-9]+$ ]]; then
+    latest="&latest=available"
+    exact=false
+  fi
+  q="version=${entry//+/%2B}&distribution=$dist&architecture=aarch64&operating_system=linux&lib_c_type=glibc"
+  q="$q&archive_type=tar.gz&package_type=jdk&release_status=ga$latest"
+  # the API answers 400 for a version it does not know
+  curl -fsS --retry 3 "$api/packages?$q" 2>/dev/null | jq -c --arg e "$entry" --argjson exact "$exact" \
+    '[.result[]? | select(.javafx_bundled | not)
+      | select(($exact | not) or .java_version == $e or (.java_version | startswith($e + "+")))][0] // empty' || true
+}
+
+# sha256_of <info>: the expected sha256 of the download, from the API or from its checksum_uri
+sha256_of() {
+  local info=$1 sum uri
+  if [ "$(jq -r '.checksum_type // ""' <<<"$info")" = sha256 ]; then
+    sum=$(jq -r '.checksum // ""' <<<"$info")
+  fi
+  if [ -z "${sum:-}" ]; then
+    uri=$(jq -r '.checksum_uri // ""' <<<"$info")
+    [ -z "$uri" ] || sum=$(curl -fsSL --retry 3 "$uri" | grep -oE '\b[0-9a-fA-F]{64}\b' | head -1 || true)
+  fi
+  tr '[:upper:]' '[:lower:]' <<<"${sum:-}"
+}
+
+# install_jdk <entry>: sets jdk_dir to the final dir of the entry's JDK (no subshell: die and the trap must reach
+# the main shell)
+install_jdk() {
+  local entry=$1 pkg version dir id info uri want got
+  pkg=$(package_of "$entry")
+  [ -n "$pkg" ] || die "no $dist package for $entry"
+  version=$(jq -r .java_version <<<"$pkg")
+  dir=$root/$dist-$version
+  jdk_dir=$dir
+  if [ -x "$dir/bin/java" ]; then
+    log "kept $dir for $entry"
+    return
+  fi
+  id=$(jq -r .id <<<"$pkg")
+  info=$(curl -fsS --retry 3 "$api/ids/$id" | jq -c '.result[0]') || die "no download info for $dist $version"
+  uri=$(jq -r '.direct_download_uri // ""' <<<"$info")
+  [ -n "$uri" ] || die "no download uri for $dist $version"
+  want=$(sha256_of "$info")
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || die "no sha256 for $dist $version, not installed"
+  tmp=$(mktemp -d "$root/.tmp.XXXXXX")
+  log "download $dist $version for $entry from $(sed -E 's#^https?://([^/]+).*#\1#' <<<"$uri")"
+  curl -fsSL --retry 3 -o "$tmp/jdk.tar.gz" "$uri" || die "download failed for $dist $version"
+  got=$(sha256sum "$tmp/jdk.tar.gz" | cut -d' ' -f1)
+  [ "$got" = "$want" ] || die "sha256 mismatch for $dist $version: want $want, got $got"
+  log "sha256 ok $dist $version"
+  mkdir "$tmp/jdk"
+  tar -xzf "$tmp/jdk.tar.gz" -C "$tmp/jdk" --strip-components=1
+  local rc=0
+  "$tmp/jdk/bin/java" -version >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || die "java -version of $dist $version exits $rc, not installed"
+  mv "$tmp/jdk" "$dir"
+  rm -rf "$tmp"
+  tmp=
+  log "installed $dir for $entry"
+}
+
+IFS=, read -ra entries <<<"$versions"
+dirs=()
+jdk_dir=
+for entry in "${entries[@]}"; do
+  install_jdk "$entry"
+  dirs+=("$jdk_dir")
+done
+
+# links only after every entry is installed: a failed run leaves the last good state
+ln -sfn "${dirs[0]}" "$root/${entries[0]}"
+ln -sfn "${dirs[0]}" "$root/current"
+for tool in "$root"/current/bin/*; do
+  ln -sfn "$root/current/bin/${tool##*/}" "/usr/local/bin/${tool##*/}"
+done
+log "default $root/current -> ${dirs[0]}"

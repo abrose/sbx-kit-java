@@ -115,6 +115,9 @@ check "toolchains.xml lists 25 and 21 with the marker" \
   'grep -q "sbx-kit-java: managed" ~/.m2/toolchains.xml && grep -q "<version>25</version>" ~/.m2/toolchains.xml && grep -q "<version>21</version>" ~/.m2/toolchains.xml'
 check "Maven runs on 21 when JAVA_HOME says so" 'JAVA_HOME=/opt/java/21 ./mvnw -v | grep -q "Java version: 21"'
 
+check "mvn is Maven 3.9.11" 'mvn -v | grep -q "Apache Maven 3.9.11"'
+check "the log has a checked sha512 for Maven" 'grep -q "sha512 ok apache-maven-3.9.11" /var/log/sbx-java.log'
+
 check "a Java HTTPS request with no options reaches Central" "$java_https"
 check "cacerts holds the proxy authority once" \
   '[ "$(keytool -list -cacerts -storepass changeit 2>/dev/null | grep -c "^sbx-proxy,")" -eq 1 ]'

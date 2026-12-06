@@ -7,6 +7,7 @@ set -euo pipefail
 
 versions=${1:?usage: sbx-java-install <javaVersions> <distribution> <mavenVersion>}
 dist=${2:?usage: sbx-java-install <javaVersions> <distribution> <mavenVersion>}
+maven=${3:-}
 
 api=https://api.foojay.io/disco/v3.0
 root=/opt/java
@@ -96,6 +97,32 @@ install_jdk() {
   log "installed $dir for $entry"
 }
 
+# install_maven <version>: apache-maven <version> from Maven Central at /opt/maven/<version>, sha512 checked
+install_maven() {
+  local v=$1 dir=/opt/maven/$1 url want got
+  if [ -x "$dir/bin/mvn" ]; then
+    log "kept $dir"
+    return
+  fi
+  url=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$v/apache-maven-$v-bin.tar.gz
+  mkdir -p /opt/maven
+  tmp=$(mktemp -d /opt/maven/.tmp.XXXXXX)
+  log "download apache-maven-$v from repo.maven.apache.org"
+  want=$(curl -fsS --retry 3 "$url.sha512" | grep -oE '\b[0-9a-f]{128}\b' | head -1) ||
+    die "no sha512 for apache-maven-$v (no such version on Maven Central?)"
+  curl -fsS --retry 3 -o "$tmp/maven.tar.gz" "$url" || die "download failed for apache-maven-$v"
+  got=$(sha512sum "$tmp/maven.tar.gz" | cut -d' ' -f1)
+  [ "$got" = "$want" ] || die "sha512 mismatch for apache-maven-$v"
+  log "sha512 ok apache-maven-$v"
+  mkdir "$tmp/maven"
+  tar -xzf "$tmp/maven.tar.gz" -C "$tmp/maven" --strip-components=1 --no-same-owner
+  chmod -R go-w "$tmp/maven"
+  mv "$tmp/maven" "$dir"
+  rm -rf "$tmp"
+  tmp=
+  log "installed $dir"
+}
+
 IFS=, read -ra entries <<<"$versions"
 dirs=()
 jdk_dir=
@@ -103,6 +130,7 @@ for entry in "${entries[@]}"; do
   install_jdk "$entry"
   dirs+=("$jdk_dir")
 done
+[ -z "$maven" ] || install_maven "$maven"
 
 # links only after every entry is installed: a failed run leaves the last good state
 list=$(mktemp "$root/.entries.XXXXXX")
@@ -125,3 +153,7 @@ for tool in "$root"/current/bin/*; do
   ln -sfn "$root/current/bin/${tool##*/}" "/usr/local/bin/${tool##*/}"
 done
 log "default $root/current -> ${dirs[0]}"
+if [ -n "$maven" ]; then
+  ln -sfn "/opt/maven/$maven/bin/mvn" /usr/local/bin/mvn
+  log "mvn -> /opt/maven/$maven"
+fi

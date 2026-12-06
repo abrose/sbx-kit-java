@@ -5,6 +5,7 @@ kits:
   - source: ..
     args:
       javaVersions: "25,21"
+      mavenVersion: "3.9.11"
 sandboxOptions:
   template: sbx-stack-base:0               # the base image, loaded by build.sh in sbx-stack-base
   pullPolicy: never

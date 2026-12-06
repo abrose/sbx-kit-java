@@ -4,7 +4,7 @@ kits:
   - docker.io/docker/sbx-kit-claude:latest
   - source: ..
     args:
-      javaVersions: "25,21"
+      javaVersions: "25,21,25.0.5.1+2"     # an exact entry; while it is the newest 25, it links the JDK of 25
       mavenVersion: "3.9.11"
 sandboxOptions:
   template: sbx-stack-base:0               # the base image, loaded by build.sh in sbx-stack-base

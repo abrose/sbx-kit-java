@@ -95,6 +95,8 @@ Every connection of a sandbox goes through the sbx proxy, which signs HTTPS with
   `nodejs.org`) gets a 403. Such a host needs a kit with a rule, never a rule added on the spot.
 - **No change while the agent works:** a version that is not in the list needs a change of the project file and a new
   sandbox. No `.java-version`, SDKMAN or mise.
+- **Java 11 and newer:** an entry below 11 fails the create. Java 8 has another layout (`jre/lib/security/cacerts`,
+  `JAVA_VERSION="1.8.0_..."`), which the trust and toolchains hooks do not read.
 - **aarch64 only:** the sandboxes run on arm64 Macs.
 - **One vendor per list:** every JDK of `javaVersions` comes from the same `distribution`.
 

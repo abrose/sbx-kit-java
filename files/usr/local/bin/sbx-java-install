@@ -133,6 +133,11 @@ install_maven() {
 }
 
 IFS=, read -ra entries <<<"$versions"
+# The other hooks need the layout of Java 11 and newer: lib/security/cacerts, keytool -cacerts, and a JAVA_VERSION
+# that starts with the feature version. Check the whole list before any download.
+for entry in "${entries[@]}"; do
+  [ "${entry%%[.+]*}" -ge 11 ] || die "Java ${entry%%[.+]*} is out: the kit supports Java 11 and newer"
+done
 dirs=()
 jdk_dir=
 pkg=

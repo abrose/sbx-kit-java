@@ -94,13 +94,8 @@ create() {
 }
 
 # A Java HTTPS request with no options: the proxy comes from JAVA_TOOL_OPTIONS (sbx), the trust from cacerts (kit).
-java_https='cat >/tmp/H.java <<EOF
-public class H { public static void main(String[] a) throws Exception {
-  var c = java.net.http.HttpClient.newBuilder().proxy(java.net.ProxySelector.getDefault()).build();
-  var r = java.net.http.HttpRequest.newBuilder(java.net.URI.create("https://repo.maven.apache.org/maven2/")).build();
-  System.exit(c.send(r, java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode() == 200 ? 0 : 1); } }
-EOF
-java /tmp/H.java'
+# tests/app/H.java is in the workspace of main and dist.
+java_https='java H.java'
 
 # policy_check <host:port>: the policy log of this run allowed the host, and blocked nothing beyond the known
 # harmless ones. The Claude kit's apt refresh is blocked in every sandbox (plain HTTP, and with sbx v0.55.0 its SRV
@@ -135,6 +130,8 @@ check "the agent context names the toolchain links, CLAUDE.md names the kit" \
 check "the log names the resolved version and a checked sha256" 'grep -q "sha256 ok" /var/log/sbx-java.log'
 
 check "every entry has its link" 'test -x /opt/java/25/bin/java && test -x /opt/java/21/bin/java'
+check "an exact entry links that release" \
+  'test -x "/opt/java/25.0.5.1+2/bin/java" && grep -q "^JAVA_VERSION=\"25.0.5.1\"" "/opt/java/25.0.5.1+2/release"'
 check "the first entry stays the default" 'grep -q "^JAVA_VERSION=\"25" /opt/java/current/release'
 check "toolchains.xml lists 25 and 21 with the marker" \
   'grep -q "sbx-kit-java: managed" ~/.m2/toolchains.xml && grep -q "<version>25</version>" ~/.m2/toolchains.xml && grep -q "<version>21</version>" ~/.m2/toolchains.xml'
@@ -144,8 +141,21 @@ check "mvn is Maven 3.9.11" 'mvn -v | grep -q "Apache Maven 3.9.11"'
 check "the log has a checked sha512 for Maven" 'grep -q "sha512 ok apache-maven-3.9.11" /var/log/sbx-java.log'
 
 check "a Java HTTPS request with no options reaches Central" "$java_https"
-check "cacerts holds the proxy authority once" \
-  '[ "$(keytool -list -cacerts -storepass changeit 2>/dev/null | grep -c "^sbx-proxy,")" -eq 1 ]'
+check "the cacerts of each JDK hold the proxy authority once" \
+  'for j in /opt/java/25 /opt/java/21; do
+     [ "$($j/bin/keytool -list -cacerts -storepass changeit 2>/dev/null | grep -c "^sbx-proxy,")" -eq 1 ] || exit 1
+   done'
+# A changed authority (another sbx version, a rotation) must replace the old one: put a stand-in authority under
+# the alias, run the hook, and Java must reach Central again.
+check "the trust hook replaces a changed authority" \
+  'k=/opt/java/25/bin/keytool; d=$(mktemp -d) &&
+   $k -genkeypair -keystore $d/o.p12 -storepass changeit -alias o -dname CN=other -keyalg EC -validity 1 2>/dev/null &&
+   $k -exportcert -rfc -keystore $d/o.p12 -storepass changeit -alias o -file $d/other.pem 2>/dev/null &&
+   sudo $k -delete -cacerts -storepass changeit -alias sbx-proxy 2>/dev/null &&
+   sudo $k -importcert -noprompt -cacerts -storepass changeit -alias sbx-proxy -file $d/other.pem 2>/dev/null &&
+   ! '"$java_https"' 2>/dev/null &&
+   sudo env PROXY_CA_CERT_B64="$PROXY_CA_CERT_B64" /usr/local/bin/sbx-java-trust 2>/dev/null &&
+   '"$java_https"' && ! grep -q "import into .* failed" /var/log/sbx-java.log'
 check "settings.xml has the proxy of this sandbox and the marker" \
   'h=${HTTPS_PROXY#*://}; h=${h%%:*}; grep -q "sbx-kit-java: managed" ~/.m2/settings.xml && grep -q "<host>$h</host>" ~/.m2/settings.xml'
 check "the wrapper builds and tests the app" './mvnw -B -q verify'
@@ -161,7 +171,7 @@ check "the hook at runtime: the proxy's 403 is named, no proxy is 'unreachable',
    ! sudo env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy /usr/local/bin/sbx-java-install 25 temurin "" &&
    grep -q "the Disco API is unreachable for temurin 25" /var/log/sbx-java.log &&
    ! grep -q "no temurin package for 25" /var/log/sbx-java.log &&
-   [ "$(cat /opt/java/.entries)" = "$(printf "25\n21")" ] && /opt/java/current/bin/java -version'
+   [ "$(head -2 /opt/java/.entries)" = "$(printf "25\n21")" ] && /opt/java/current/bin/java -version'
 check "an owner settings.xml without the marker is left as it is" \
   'printf "<settings><!-- mine --></settings>\n" >~/.m2/settings.xml && /usr/local/bin/sbx-java-m2 settings &&
    grep -q "<!-- mine -->" ~/.m2/settings.xml && grep -q "settings.xml has no marker of the kit, left as it is" /var/log/sbx-java.log'
@@ -180,6 +190,8 @@ for round in 1 2; do
   sbx stop "$name" >>"$log" 2>&1
   check "stop and start $round: the authority once, settings.xml written again, java and JAVA_HOME intact" \
     '[ "$(keytool -list -cacerts -storepass changeit 2>/dev/null | grep -c "^sbx-proxy,")" -eq 1 ] &&
+     [ "$(grep -c "has the proxy authority" /var/log/sbx-java.log)" -ge '"$((round * 2))"' ] &&
+     ! grep -q "import into .* failed" /var/log/sbx-java.log &&
      [ "$(grep -c "wrote /home/agent/.m2/settings.xml" /var/log/sbx-java.log)" -eq '"$((wrote + 1))"' ] &&
      java -version && [ "$JAVA_HOME" = /opt/java/current ] && test -x /opt/java/21/bin/java'
 done
@@ -195,20 +207,29 @@ create
 check "a sandbox from the template keeps its JDKs and Maven: no download, the log says kept" \
   '[ "$(grep -c "sha256 ok" /var/log/sbx-java.log)" -eq '"$downloads"' ] &&
    grep -q "kept /opt/java/temurin-25" /var/log/sbx-java.log && grep -q "kept /opt/maven/3.9.11" /var/log/sbx-java.log &&
-   java -version && mvn -v'
+   java -version && mvn -v && '"$java_https"
 remove_sandbox
 extra_files=()
 mac "the template is removed" sbx template rm --force "$template"
 
-# A list entry with no package fails the create, and the output names the entry and the vendor.
-if bad=$(sbx env create --force --no-input --name check-java-bad --kit-arg javaVersions=99 "$env_file" 2>&1); then
-  fail "a create with javaVersions 99 fails"
-else
-  pass "a create with javaVersions 99 fails"
-fi
-printf '%s\n' "$bad" >>"$log"
-mac "its output names the entry and the vendor" grep -q "no temurin package for 99" <<<"$bad"
-sbx env rm --force --no-input --name check-java-bad "$env_file" >>"$log" 2>&1 || true
+# A bad list entry fails the create, and the output says why: an unknown version (the API answers 400), an exact
+# version with no release (200, no package), a version older than the kit supports.
+bad_create javaVersions=99 "no temurin package for 99"
+bad_create "javaVersions=21.0.5+99" "no temurin package for 21.0.5+99"
+bad_create javaVersions=8 "Java 8 is out: the kit supports Java 11 and newer"
+}
+
+# bad_create <kit arg> <text>: a create of check-java-bad with the arg must fail, and its output must hold the text
+bad_create() {
+  local bad
+  if bad=$(sbx env create --force --no-input --name check-java-bad --kit-arg "$1" "$env_file" 2>&1); then
+    fail "a create with $1 fails"
+  else
+    pass "a create with $1 fails"
+  fi
+  printf '%s\n' "$bad" >>"$log"
+  mac "its output says: $2" grep -qF "$2" <<<"$bad"
+  sbx env rm --force --no-input --name check-java-bad "$env_file" >>"$log" 2>&1 || true
 }
 
 # dist <distribution>: one other vendor, Java 25. The vendor's word in the release file, a checked sha256 (from the

@@ -1,16 +1,45 @@
 #!/usr/bin/env bash
-# The kit in a real sandbox check-java. Usage: tests/check.sh [main]
+# The kit in a real sandbox. Usage: tests/check.sh [main | dist <distribution> | boot]
+#   main  check-java: temurin 25 and 21, Maven, the test app, repeat runs, a template, a failing create (~6 min)
+#   dist  check-java-dist: one other vendor, Java 25 (~2 min); run it for each vendor before a release
+#   boot  check-java-boot: Spring Boot 4.1 and Testcontainers, with ../../sbx-kit-docker (~5 min)
 # The single-quoted check commands expand in the sandbox's shell, in the workspace, not here.
 # shellcheck disable=SC2016
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 mode=${1:-main}
-name=check-java
-env_file=$repo/tests/sbxenv.yaml
+dist=
 template=check-java:tpl
 kit_args=()
 extra_files=()
+case $mode in
+  main)
+    name=check-java
+    env_file=$repo/tests/sbxenv.yaml
+    ;;
+  dist)
+    dist=${2:-}
+    case $dist in
+      temurin | zulu | graalvm_community | sap_machine | microsoft) ;;
+      *)
+        echo "usage: tests/check.sh dist temurin|zulu|graalvm_community|sap_machine|microsoft" >&2
+        exit 2
+        ;;
+    esac
+    name=check-java-dist
+    env_file=$repo/tests/sbxenv-dist.yaml
+    kit_args=(--kit-arg "distribution=$dist")
+    ;;
+  boot)
+    name=check-java-boot
+    env_file=$repo/tests/sbxenv-boot.yaml
+    ;;
+  *)
+    echo "usage: tests/check.sh [main | dist <distribution> | boot]" >&2
+    exit 2
+    ;;
+esac
 log=$(mktemp)
 fails=0
 
@@ -95,19 +124,8 @@ policy_check() {
   fi
 }
 
-case $mode in
-  main) ;;
-  *)
-    echo "usage: tests/check.sh [main]" >&2
-    exit 2
-    ;;
-esac
-
-mac "the kit is valid" sbx kit validate "$repo"
-# sbx keeps the policy log of a removed sandbox under its name: only entries after this create count.
-since=$(date +%Y-%m-%dT%H:%M:%S)
-create
-
+# main: temurin 25 and 21, Maven 3.9.11, the test app, repeat runs, owner files, a template, a failing create
+main_checks() {
 check "java 25 of temurin is the default" \
   '. /opt/java/current/release && case $JAVA_VERSION in 25*) ;; *) exit 1;; esac && grep -qi temurin /opt/java/current/release'
 check "JAVA_HOME is /opt/java/current" '[ "$JAVA_HOME" = /opt/java/current ]'
@@ -189,6 +207,41 @@ fi
 printf '%s\n' "$bad" >>"$log"
 mac "its output names the entry and the vendor" grep -q "no temurin package for 99" <<<"$bad"
 sbx env rm --force --no-input --name check-java-bad "$env_file" >>"$log" 2>&1 || true
+}
+
+# dist <distribution>: one other vendor, Java 25. The vendor's word in the release file, a checked sha256 (from the
+# API or from its checksum_uri), and the proxy authority in its cacerts.
+dist_checks() {
+  local word
+  case $dist in
+    temurin) word="Eclipse Adoptium" ;;
+    zulu) word=Azul ;;
+    graalvm_community) word=GraalVM ;;
+    sap_machine) word=SAP ;;
+    microsoft) word=Microsoft ;;
+  esac
+  check "java -version of $dist works" 'java -version'
+  check "the release file names $word" '. /opt/java/current/release && case "$IMPLEMENTOR" in *"'"$word"'"*) ;; *) exit 1;; esac'
+  check "the log has a checked sha256 for $dist" 'grep -q "sha256 ok '"$dist"' 25" /var/log/sbx-java.log'
+  check "a Java HTTPS request with no options reaches Central" "$java_https"
+  policy_check repo.maven.apache.org:443
+}
+
+# boot: a Spring Boot 4.1 service with a Testcontainers test on postgres, with sbx-kit-docker beside this kit
+boot_checks() {
+  check "the Spring Boot service builds and its Testcontainers test passes" './mvnw -B -q verify'
+  check "the test ran against postgres, not skipped" \
+    'grep -q "tests=\"1\"" target/surefire-reports/TEST-probe.boot.BootApplicationTest.xml &&
+     grep -q "skipped=\"0\"" target/surefire-reports/TEST-probe.boot.BootApplicationTest.xml &&
+     docker images --format "{{.Repository}}:{{.Tag}}" | grep -qx postgres:16-alpine'
+  policy_check repo.maven.apache.org:443
+}
+
+mac "the kit is valid" sbx kit validate "$repo"
+# sbx keeps the policy log of a removed sandbox under its name: only entries after this create count.
+since=$(date +%Y-%m-%dT%H:%M:%S)
+create
+"${mode}_checks"
 
 if [ "$fails" -ne 0 ]; then
   mkdir -p "$repo/scratchpad"

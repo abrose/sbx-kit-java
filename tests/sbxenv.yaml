@@ -4,7 +4,7 @@ kits:
   - docker.io/docker/sbx-kit-claude:latest
   - source: ..
     args:
-      javaVersions: "25"
+      javaVersions: "25,21"
 sandboxOptions:
   template: sbx-stack-base:0               # the base image, loaded by build.sh in sbx-stack-base
   pullPolicy: never

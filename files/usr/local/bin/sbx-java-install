@@ -105,7 +105,21 @@ for entry in "${entries[@]}"; do
 done
 
 # links only after every entry is installed: a failed run leaves the last good state
-ln -sfn "${dirs[0]}" "$root/${entries[0]}"
+list=$(mktemp "$root/.entries.XXXXXX")
+seen=" "
+for i in "${!entries[@]}"; do
+  ln -sfn "${dirs[$i]}" "$root/${entries[$i]}"
+  # one toolchain per JDK: an entry that resolves to a JDK of an earlier entry gets a link, not a line
+  case $seen in
+    *" ${dirs[$i]} "*) log "same JDK as an earlier entry: ${entries[$i]}" ;;
+    *)
+      echo "${entries[$i]}" >>"$list"
+      seen="$seen${dirs[$i]} "
+      ;;
+  esac
+done
+chmod 0644 "$list"
+mv "$list" "$root/.entries"
 ln -sfn "${dirs[0]}" "$root/current"
 for tool in "$root"/current/bin/*; do
   ln -sfn "$root/current/bin/${tool##*/}" "/usr/local/bin/${tool##*/}"

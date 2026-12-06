@@ -109,6 +109,12 @@ check "JAVA_HOME is /opt/java/current" '[ "$JAVA_HOME" = /opt/java/current ]'
 check "java and javac are on PATH" 'java -version && javac -version'
 check "the log names the resolved version and a checked sha256" 'grep -q "sha256 ok" /var/log/sbx-java.log'
 
+check "every entry has its link" 'test -x /opt/java/25/bin/java && test -x /opt/java/21/bin/java'
+check "the first entry stays the default" '. /opt/java/current/release && case $JAVA_VERSION in 25*) ;; *) exit 1;; esac'
+check "toolchains.xml lists 25 and 21 with the marker" \
+  'grep -q "sbx-kit-java: managed" ~/.m2/toolchains.xml && grep -q "<version>25</version>" ~/.m2/toolchains.xml && grep -q "<version>21</version>" ~/.m2/toolchains.xml'
+check "Maven runs on 21 when JAVA_HOME says so" 'JAVA_HOME=/opt/java/21 ./mvnw -v | grep -q "Java version: 21"'
+
 check "a Java HTTPS request with no options reaches Central" "$java_https"
 check "cacerts holds the proxy authority once" \
   '[ "$(keytool -list -cacerts -storepass changeit 2>/dev/null | grep -c "^sbx-proxy,")" -eq 1 ]'

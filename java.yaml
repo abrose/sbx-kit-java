@@ -31,6 +31,9 @@ capabilities:
         - command: /usr/local/bin/sbx-java-install '${{ kit.args.javaVersions }}' '${{ kit.args.distribution }}' '${{ kit.args.mavenVersion }}'
           user: "0"
           description: Each JDK of javaVersions through the foojay Disco API, sha256 checked; kept when already there
+        - command: /usr/local/bin/sbx-java-m2 toolchains
+          user: agent
+          description: Every installed JDK in ~/.m2/toolchains.xml, unless the file is the owner's
       startup:
         - command: /usr/local/bin/sbx-java-trust
           user: "0"

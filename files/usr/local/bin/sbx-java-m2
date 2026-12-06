@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# sbx-java-m2 settings: a startup hook of sbx-kit-java, as agent, with env HTTPS_PROXY and NO_PROXY.
-# Writes the proxy of this sandbox into ~/.m2/settings.xml: Maven 3.9 ignores the proxy of JAVA_TOOL_OPTIONS (F42).
+# sbx-java-m2 settings|toolchains: hooks of sbx-kit-java, as agent.
+# settings (startup, env HTTPS_PROXY and NO_PROXY): the proxy of this sandbox in ~/.m2/settings.xml. Maven 3.9
+# ignores the proxy of JAVA_TOOL_OPTIONS (F42).
+# toolchains (install): every installed JDK in ~/.m2/toolchains.xml.
 # The kit owns a file only while it carries the marker line; a file without it is the owner's and stays as it is.
 # A start never fails on this hook: it logs and exits 0.
 set -uo pipefail
@@ -71,10 +73,48 @@ $marker
 EOF
 }
 
+# toolchains: one JDK toolchain per line of /opt/java/.entries (written by sbx-java-install), at /opt/java/<entry>
+toolchains() {
+  local entry home major vendor body=''
+  if [ ! -r /opt/java/.entries ]; then
+    log "m2: no /opt/java/.entries, toolchains.xml unchanged"
+    return 0
+  fi
+  while IFS= read -r entry; do
+    home=/opt/java/$entry
+    major=$(sed -n 's/^JAVA_VERSION="\([0-9]*\).*/\1/p' "$home/release" 2>/dev/null)
+    if [ -z "$major" ]; then
+      log "m2: no release file in $home, no toolchain for $entry"
+      continue
+    fi
+    vendor=$(basename "$(readlink -f "$home")")
+    vendor=${vendor%%-*}
+    body="$body
+  <toolchain>
+    <type>jdk</type>
+    <provides>
+      <version>$major</version>
+      <vendor>$vendor</vendor>
+    </provides>
+    <configuration>
+      <jdkHome>$home</jdkHome>
+    </configuration>
+  </toolchain>"
+  done </opt/java/.entries
+  write_managed "$m2/toolchains.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+$marker
+<!-- Delete the marker line to keep your own version of this file. -->
+<toolchains xmlns="http://maven.apache.org/TOOLCHAINS/1.1.0">$body
+</toolchains>
+EOF
+}
+
 case ${1:-} in
   settings) settings ;;
+  toolchains) toolchains ;;
   *)
-    echo "usage: sbx-java-m2 settings" >&2
+    echo "usage: sbx-java-m2 settings|toolchains" >&2
     exit 2
     ;;
 esac

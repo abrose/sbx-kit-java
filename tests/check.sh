@@ -8,16 +8,20 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 mode=${1:-main}
 name=check-java
 env_file=$repo/tests/sbxenv.yaml
+template=check-java:tpl
 kit_args=()
+extra_files=()
 log=$(mktemp)
 fails=0
 
 remove_sandbox() {
-  sbx env rm --force --no-input --name "$name" "$env_file" >/dev/null 2>&1 || true
+  sbx env rm --force --no-input --name "$name" "$env_file" ${extra_files[@]+"${extra_files[@]}"} >/dev/null 2>&1 || true
 }
 
 cleanup() {
   remove_sandbox
+  sbx env rm --force --no-input --name check-java-bad "$env_file" >/dev/null 2>&1 || true
+  sbx template rm --force "$template" >/dev/null 2>&1 || true
   rm -f "$log"
 }
 trap cleanup EXIT
@@ -52,7 +56,8 @@ mac() {
 }
 
 create() {
-  if ! sbx env create --force --no-input --name "$name" ${kit_args[@]+"${kit_args[@]}"} "$env_file" >>"$log" 2>&1; then
+  if ! sbx env create --force --no-input --name "$name" ${kit_args[@]+"${kit_args[@]}"} "$env_file" \
+    ${extra_files[@]+"${extra_files[@]}"} >>"$log" 2>&1; then
     tail -20 "$log"
     echo "FAIL create $name"
     exit 1
@@ -129,12 +134,69 @@ policy_check repo.maven.apache.org:443
 check "a deploy to Central fails at the proxy" \
   '[ "$(curl -s -o /dev/null -w "%{http_code}" -X PUT https://repo.maven.apache.org/maven2/probe/x/1/x-1.jar)" = 403 ]'
 
+# The install hosts are closed after the create, so a run of the hook at runtime fails, and says why. Without the
+# proxy env curl gets no connection at all (F42).
+check "the hook at runtime: the proxy's 403 is named, no proxy is 'unreachable', neither is a missing package" \
+  '! sudo /usr/local/bin/sbx-java-install 25 temurin "" && grep -q "the Disco API answers 403 for temurin 25" /var/log/sbx-java.log &&
+   ! sudo env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy /usr/local/bin/sbx-java-install 25 temurin "" &&
+   grep -q "the Disco API is unreachable for temurin 25" /var/log/sbx-java.log &&
+   ! grep -q "no temurin package for 25" /var/log/sbx-java.log &&
+   [ "$(cat /opt/java/.entries)" = "$(printf "25\n21")" ] && /opt/java/current/bin/java -version'
+check "an owner settings.xml without the marker is left as it is" \
+  'printf "<settings><!-- mine --></settings>\n" >~/.m2/settings.xml && /usr/local/bin/sbx-java-m2 settings &&
+   grep -q "<!-- mine -->" ~/.m2/settings.xml && grep -q "settings.xml has no marker of the kit, left as it is" /var/log/sbx-java.log'
+check "an owner toolchains.xml without the marker is left as it is" \
+  'printf "<toolchains><!-- mine --></toolchains>\n" >~/.m2/toolchains.xml &&
+   /usr/local/bin/sbx-java-m2 toolchains && grep -q "<!-- mine -->" ~/.m2/toolchains.xml &&
+   grep -q "toolchains.xml has no marker of the kit, left as it is" /var/log/sbx-java.log'
+# give the files back to the kit
+check "the kit writes both files again once they are gone" \
+  'rm ~/.m2/settings.xml ~/.m2/toolchains.xml && /usr/local/bin/sbx-java-m2 settings && /usr/local/bin/sbx-java-m2 toolchains &&
+   grep -q "sbx-kit-java: managed" ~/.m2/settings.xml && grep -q "<version>21</version>" ~/.m2/toolchains.xml'
+
+count() { sbx exec "$name" sh -c "grep -c '$1' /var/log/sbx-java.log || true" 2>>"$log" | tr -d '[:space:]'; }
+for round in 1 2; do
+  wrote=$(count 'wrote /home/agent/.m2/settings.xml')
+  sbx stop "$name" >>"$log" 2>&1
+  check "stop and start $round: the authority once, settings.xml written again, java and JAVA_HOME intact" \
+    '[ "$(keytool -list -cacerts -storepass changeit 2>/dev/null | grep -c "^sbx-proxy,")" -eq 1 ] &&
+     [ "$(grep -c "wrote /home/agent/.m2/settings.xml" /var/log/sbx-java.log)" -eq '"$((wrote + 1))"' ] &&
+     java -version && [ "$JAVA_HOME" = /opt/java/current ] && test -x /opt/java/21/bin/java'
+done
+
+# A sandbox from a template keeps the VM disk and runs every install hook again, with the install rules open: the
+# hook must find its JDKs and Maven and download nothing.
+downloads=$(count 'sha256 ok')
+sbx stop "$name" >>"$log" 2>&1
+mac "the sandbox is saved as a template" sbx template save "$name" "$template"
+remove_sandbox
+extra_files=("$repo/tests/from-template.yaml")
+create
+check "a sandbox from the template keeps its JDKs and Maven: no download, the log says kept" \
+  '[ "$(grep -c "sha256 ok" /var/log/sbx-java.log)" -eq '"$downloads"' ] &&
+   grep -q "kept /opt/java/temurin-25" /var/log/sbx-java.log && grep -q "kept /opt/maven/3.9.11" /var/log/sbx-java.log &&
+   java -version && mvn -v'
+remove_sandbox
+extra_files=()
+mac "the template is removed" sbx template rm --force "$template"
+
+# A list entry with no package fails the create, and the output names the entry and the vendor.
+if bad=$(sbx env create --force --no-input --name check-java-bad --kit-arg javaVersions=99 "$env_file" 2>&1); then
+  fail "a create with javaVersions 99 fails"
+else
+  pass "a create with javaVersions 99 fails"
+fi
+printf '%s\n' "$bad" >>"$log"
+mac "its output names the entry and the vendor" grep -q "no temurin package for 99" <<<"$bad"
+sbx env rm --force --no-input --name check-java-bad "$env_file" >>"$log" 2>&1 || true
+
 if [ "$fails" -ne 0 ]; then
   mkdir -p "$repo/scratchpad"
   cp "$log" "$repo/scratchpad/check.log"
 fi
 
 remove_sandbox
-mac "no sandbox $name is left" sh -c "! sbx ls 2>/dev/null | grep -qw $name"
+mac "no sandbox check-java* is left" sh -c "! sbx ls 2>/dev/null | grep -q check-java"
+mac "no template check-java is left" sh -c "! sbx template ls 2>/dev/null | grep -q check-java"
 
 [ "$fails" -eq 0 ]

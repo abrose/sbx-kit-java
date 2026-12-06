@@ -30,20 +30,29 @@ chown 0:1000 "$log_file"
 chmod 0664 "$log_file"
 mkdir -p "$root"
 
-# package_of <entry>: the package of the Disco API as JSON, or nothing.
-# A feature version (21) takes the newest GA release; an exact version (21.0.5+11) must match it.
-package_of() {
-  local entry=$1 q latest='' exact=true
+# find_package <entry>: sets pkg to the package of the Disco API as JSON, or to nothing when there is none.
+# A feature version (21) takes the newest GA release; an exact version (21.0.5+11) must match it. No subshell: die
+# must reach the main shell, so an unreachable API never reads as a missing package.
+find_package() {
+  local entry=$1 q latest='' exact=true out code
   if [[ $entry =~ ^[0-9]+$ ]]; then
     latest="&latest=available"
     exact=false
   fi
   q="version=${entry//+/%2B}&distribution=$dist&architecture=aarch64&operating_system=linux&lib_c_type=glibc"
   q="$q&archive_type=tar.gz&package_type=jdk&release_status=ga$latest"
-  # the API answers 400 for a version it does not know
-  curl -fsS --retry 3 "$api/packages?$q" 2>/dev/null | jq -c --arg e "$entry" --argjson exact "$exact" \
-    '[.result[]? | select(.javafx_bundled | not)
-      | select(($exact | not) or .java_version == $e or (.java_version | startswith($e + "+")))][0] // empty' || true
+  out=$(curl -sS --retry 3 -w '\n%{http_code}' "$api/packages?$q") || die "the Disco API is unreachable for $dist $entry"
+  code=${out##*$'\n'}
+  pkg=
+  case $code in
+    200)
+      pkg=$(jq -c --arg e "$entry" --argjson exact "$exact" '[.result[]? | select(.javafx_bundled | not)
+        | select(($exact | not) or .java_version == $e or (.java_version | startswith($e + "+")))][0] // empty' \
+        <<<"${out%$'\n'*}") || die "the Disco API answer for $dist $entry is not JSON"
+      ;;
+    400) ;; # the API's answer to a version it does not know
+    *) die "the Disco API answers $code for $dist $entry" ;;
+  esac
 }
 
 # sha256_of <info>: the expected sha256 of the download, from the API or from its checksum_uri
@@ -62,8 +71,8 @@ sha256_of() {
 # install_jdk <entry>: sets jdk_dir to the final dir of the entry's JDK (no subshell: die and the trap must reach
 # the main shell)
 install_jdk() {
-  local entry=$1 pkg version dir id info uri want got
-  pkg=$(package_of "$entry")
+  local entry=$1 version dir id info uri want got
+  find_package "$entry"
   [ -n "$pkg" ] || die "no $dist package for $entry"
   version=$(jq -r .java_version <<<"$pkg")
   dir=$root/$dist-$version
@@ -126,6 +135,7 @@ install_maven() {
 IFS=, read -ra entries <<<"$versions"
 dirs=()
 jdk_dir=
+pkg=
 for entry in "${entries[@]}"; do
   install_jdk "$entry"
   dirs+=("$jdk_dir")

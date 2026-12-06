@@ -84,7 +84,9 @@ install_jdk() {
   [ "$got" = "$want" ] || die "sha256 mismatch for $dist $version: want $want, got $got"
   log "sha256 ok $dist $version"
   mkdir "$tmp/jdk"
-  tar -xzf "$tmp/jdk.tar.gz" -C "$tmp/jdk" --strip-components=1
+  # root owns the JDK, whatever owner the archive names; nobody else may write to it
+  tar -xzf "$tmp/jdk.tar.gz" -C "$tmp/jdk" --strip-components=1 --no-same-owner
+  chmod -R go-w "$tmp/jdk"
   local rc=0
   "$tmp/jdk/bin/java" -version >/dev/null 2>&1 || rc=$?
   [ "$rc" -eq 0 ] || die "java -version of $dist $version exits $rc, not installed"

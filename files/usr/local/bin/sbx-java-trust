@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# sbx-java-trust: a startup hook of sbx-kit-java, as root, with env PROXY_CA_CERT_B64.
+# Puts the authority of the sbx proxy into the cacerts of each installed JDK under the alias sbx-proxy, and replaces
+# it when the authority changed. A JVM trusts only its own cacerts, and every HTTPS connection of the sandbox goes
+# through the proxy (F42). A start never fails on this hook: it logs and exits 0.
+set -uo pipefail
+
+root=/opt/java
+log_file=/var/log/sbx-java.log
+alias=sbx-proxy
+pass=changeit
+
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$log_file" >&2; }
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+pem=$tmp/proxy-ca.pem
+
+if [ -z "${PROXY_CA_CERT_B64:-}" ] || ! printf '%s' "$PROXY_CA_CERT_B64" | base64 -d >"$pem" 2>/dev/null ||
+  [ ! -s "$pem" ]; then
+  log "trust: no proxy authority in PROXY_CA_CERT_B64, cacerts unchanged"
+  exit 0
+fi
+
+# fingerprint <keytool> <args...>: the SHA-256 fingerprint keytool prints, or nothing
+fingerprint() { "$@" 2>/dev/null | sed -n 's/^.*SHA-256: *//p' | tr -d ':[:space:]' | head -1; }
+
+for jdk in "$root"/*/; do
+  jdk=${jdk%/}
+  [ -L "$jdk" ] && continue
+  keytool=$jdk/bin/keytool
+  [ -x "$keytool" ] && [ -f "$jdk/lib/security/cacerts" ] || continue
+  want=$(fingerprint "$keytool" -printcert -file "$pem")
+  have=$(fingerprint "$keytool" -list -v -cacerts -storepass "$pass" -alias "$alias")
+  if [ -n "$want" ] && [ "$want" = "$have" ]; then
+    log "trust: $jdk has the proxy authority"
+    continue
+  fi
+  [ -z "$have" ] || "$keytool" -delete -cacerts -storepass "$pass" -alias "$alias" >/dev/null 2>&1
+  if "$keytool" -importcert -noprompt -cacerts -storepass "$pass" -alias "$alias" -file "$pem" >/dev/null 2>&1; then
+    log "trust: imported the proxy authority into $jdk"
+  else
+    log "trust: import into $jdk failed"
+  fi
+done
+exit 0

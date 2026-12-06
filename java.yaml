@@ -31,6 +31,15 @@ capabilities:
         - command: /usr/local/bin/sbx-java-install '${{ kit.args.javaVersions }}' '${{ kit.args.distribution }}' '${{ kit.args.mavenVersion }}'
           user: "0"
           description: Each JDK of javaVersions through the foojay Disco API, sha256 checked; kept when already there
+      startup:
+        - command: /usr/local/bin/sbx-java-trust
+          user: "0"
+          env: [PROXY_CA_CERT_B64]
+          description: The authority of the sbx proxy in the cacerts of each JDK (alias sbx-proxy)
+        - command: /usr/local/bin/sbx-java-m2 settings
+          user: agent
+          env: [HTTPS_PROXY, NO_PROXY]
+          description: The proxy of this sandbox in ~/.m2/settings.xml, unless the file is the owner's
 
   - type: com.docker.sandbox/network-policy@2
     config:
@@ -46,4 +55,9 @@ capabilities:
           - hosts: [aka.ms, download.visualstudio.microsoft.com]               # microsoft
             methods: [GET, HEAD]
           - hosts: [repo.maven.apache.org]                                      # the system Maven
+            methods: [GET, HEAD]
+      # The Maven wrapper and every dependency. Reads only: a deploy needs PUT and gets 403 from the proxy.
+      runtime:
+        allow:
+          - hosts: [repo.maven.apache.org]
             methods: [GET, HEAD]

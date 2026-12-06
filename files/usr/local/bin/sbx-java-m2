@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# sbx-java-m2 settings: a startup hook of sbx-kit-java, as agent, with env HTTPS_PROXY and NO_PROXY.
+# Writes the proxy of this sandbox into ~/.m2/settings.xml: Maven 3.9 ignores the proxy of JAVA_TOOL_OPTIONS (F42).
+# The kit owns a file only while it carries the marker line; a file without it is the owner's and stays as it is.
+# A start never fails on this hook: it logs and exits 0.
+set -uo pipefail
+
+marker='<!-- sbx-kit-java: managed, rewritten at each start -->'
+m2=$HOME/.m2
+log_file=/var/log/sbx-java.log
+
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$log_file" >&2; }
+
+# write_managed <file>: stdin to <file> through a temp file, unless <file> is the owner's
+write_managed() {
+  local file=$1 tmp
+  if [ -e "$file" ] && ! grep -qF "$marker" "$file"; then
+    log "m2: $file has no marker of the kit, left as it is"
+    cat >/dev/null
+    return 0
+  fi
+  mkdir -p "$(dirname "$file")"
+  tmp=$(mktemp "$file.XXXXXX")
+  cat >"$tmp" && mv "$tmp" "$file" && log "m2: wrote $file"
+}
+
+settings() {
+  local proxy=${HTTPS_PROXY:-${https_proxy:-}} hostport host port non='' entry
+  if [ -z "$proxy" ]; then
+    log "m2: no HTTPS_PROXY, settings.xml unchanged"
+    return 0
+  fi
+  hostport=${proxy#*://}
+  hostport=${hostport%%/*}
+  hostport=${hostport##*@}
+  host=${hostport%:*}
+  port=${hostport##*:}
+  [ "$port" != "$hostport" ] || port=80
+  # NO_PROXY "a,.b.c" -> nonProxyHosts "a|*.b.c"
+  IFS=, read -ra entries <<<"${NO_PROXY:-${no_proxy:-}}"
+  for entry in "${entries[@]}"; do
+    entry=${entry// /}
+    [ -n "$entry" ] || continue
+    [ "${entry#.}" = "$entry" ] || entry="*$entry"
+    non=${non:+$non|}$entry
+  done
+  write_managed "$m2/settings.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+$marker
+<!-- Delete the marker line to keep your own version of this file. -->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">
+  <proxies>
+    <proxy>
+      <id>sbx-https</id>
+      <active>true</active>
+      <protocol>https</protocol>
+      <host>$host</host>
+      <port>$port</port>
+      <nonProxyHosts>$non</nonProxyHosts>
+    </proxy>
+    <proxy>
+      <id>sbx-http</id>
+      <active>true</active>
+      <protocol>http</protocol>
+      <host>$host</host>
+      <port>$port</port>
+      <nonProxyHosts>$non</nonProxyHosts>
+    </proxy>
+  </proxies>
+</settings>
+EOF
+}
+
+case ${1:-} in
+  settings) settings ;;
+  *)
+    echo "usage: sbx-java-m2 settings" >&2
+    exit 2
+    ;;
+esac
+exit 0

@@ -127,13 +127,15 @@ policy_check() {
 # main: temurin 25 and 21, Maven 3.9.11, the test app, repeat runs, owner files, a template, a failing create
 main_checks() {
 check "java 25 of temurin is the default" \
-  '. /opt/java/current/release && case $JAVA_VERSION in 25*) ;; *) exit 1;; esac && grep -qi temurin /opt/java/current/release'
+  'grep -q "^JAVA_VERSION=\"25" /opt/java/current/release && grep -qi temurin /opt/java/current/release'
 check "JAVA_HOME is /opt/java/current" '[ "$JAVA_HOME" = /opt/java/current ]'
 check "java and javac are on PATH" 'java -version && javac -version'
+check "the agent context names the toolchain links, CLAUDE.md names the kit" \
+  'grep -q "JAVA_HOME=/opt/java/" ~/.claude/kits-agent-context/sbx-kit-java.md && grep -q "Java" ~/.claude/CLAUDE.md'
 check "the log names the resolved version and a checked sha256" 'grep -q "sha256 ok" /var/log/sbx-java.log'
 
 check "every entry has its link" 'test -x /opt/java/25/bin/java && test -x /opt/java/21/bin/java'
-check "the first entry stays the default" '. /opt/java/current/release && case $JAVA_VERSION in 25*) ;; *) exit 1;; esac'
+check "the first entry stays the default" 'grep -q "^JAVA_VERSION=\"25" /opt/java/current/release'
 check "toolchains.xml lists 25 and 21 with the marker" \
   'grep -q "sbx-kit-java: managed" ~/.m2/toolchains.xml && grep -q "<version>25</version>" ~/.m2/toolchains.xml && grep -q "<version>21</version>" ~/.m2/toolchains.xml'
 check "Maven runs on 21 when JAVA_HOME says so" 'JAVA_HOME=/opt/java/21 ./mvnw -v | grep -q "Java version: 21"'
@@ -221,7 +223,10 @@ dist_checks() {
     microsoft) word=Microsoft ;;
   esac
   check "java -version of $dist works" 'java -version'
-  check "the release file names $word" '. /opt/java/current/release && case "$IMPLEMENTOR" in *"'"$word"'"*) ;; *) exit 1;; esac'
+  check "the agent context names the toolchain links, CLAUDE.md names the kit" \
+    'grep -q "JAVA_HOME=/opt/java/" ~/.claude/kits-agent-context/sbx-kit-java.md && grep -q "Java" ~/.claude/CLAUDE.md'
+  # grep, not ".": the release file of GraalVM has an unquoted JSON line that sh cannot source
+  check "the release file names $word" 'grep -q "^IMPLEMENTOR=\".*'"$word"'" /opt/java/current/release'
   check "the log has a checked sha256 for $dist" 'grep -q "sha256 ok '"$dist"' 25" /var/log/sbx-java.log'
   check "a Java HTTPS request with no options reaches Central" "$java_https"
   policy_check repo.maven.apache.org:443

@@ -64,3 +64,32 @@ capabilities:
         allow:
           - hosts: [repo.maven.apache.org]
             methods: [GET, HEAD]
+
+  - type: com.docker.sandbox/agent-context@2
+    config:
+      content: |
+        # Java and Maven in this sandbox
+
+        - The project file chose the JDKs at create time. `cat /opt/java/.entries` lists them, one per line; the first
+          is the default: `JAVA_HOME=/opt/java/current`, and `java`, `javac` and the other JDK tools are on `PATH`.
+        - Each JDK of the list has a stable path: `/opt/java/<entry>`, for example `/opt/java/25` or `/opt/java/21`.
+        - A build plugin on another installed version: Maven toolchains. `~/.m2/toolchains.xml` lists every JDK of the
+          list (`<version>` is the major version).
+        - Maven itself on another installed version: set `JAVA_HOME` for that command only, for example
+          `JAVA_HOME=/opt/java/21 ./mvnw verify`.
+        - Nothing downloads a JDK while you work: the JDK hosts are open only at create time. A version that is not
+          installed needs a change of the project file's `javaVersions` and a new sandbox. Report it, do not install
+          a JDK by hand.
+        - Build with `./mvnw` when the repo has it. Use `mvn` only when the repo has no wrapper and `mvn -v` works
+          (the project file installs it with `mavenVersion`).
+        - Maven Central (`repo.maven.apache.org`) is the only registry. A 403 from the proxy means there is no rule
+          for that host: report the host, do not work around it. A build plugin that downloads from another host (for
+          example `nodejs.org`) gets the same 403. A deploy to Central is blocked on purpose.
+        - `~/.m2/settings.xml` holds the proxy of this sandbox and is rewritten at each start while it has the line
+          `sbx-kit-java: managed`. To keep your own changes, delete that line; then add the `<proxy>` entries
+          yourself, or Maven cannot reach Central.
+        - Java programs find the proxy by themselves (`JAVA_TOOL_OPTIONS`, set by sbx; do not change it). Each
+          JDK's `cacerts` trusts the proxy's authority. The JVM prints `Picked up JAVA_TOOL_OPTIONS` on stderr: a
+          script that parses `java -version` must skip that line.
+        - Testcontainers needs the kit `sbx-kit-docker` in the project file.
+        - `/var/log/sbx-java.log` holds the log of the kit's hooks: resolved versions, checksums, kept JDKs.

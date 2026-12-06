@@ -5,7 +5,7 @@ kits:
   - ..
   - source: ../../sbx-kit-docker                 # the local checkout beside this repo
     args:
-      mirrorPort: "29598"                        # no mirror there: pulls go to Docker Hub, the owner's mirror stays untouched
+      mirrorPort: "29597"                        # no mirror there: pulls go to Docker Hub, the owner's mirror stays untouched
 sandboxOptions:
   template: sbx-stack-base:0               # the base image, loaded by build.sh in sbx-stack-base
   pullPolicy: never

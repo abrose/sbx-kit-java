@@ -32,7 +32,7 @@ it is the pin for a project that needs one.
 ```yaml
 # sbxenv.yaml of a project
 kits:
-  - docker.io/docker/sbx-kit-claude:latest
+  - docker.io/sbx/claude:latest
   - source: git+https://github.com/OWNER/sbx-kit-java.git   # newest commit of main; add #ref=<40-hex sha> to keep one
     args:
       javaVersions: "25,21"      # the first is the default
@@ -40,7 +40,7 @@ kits:
       mavenVersion: ""           # "3.9.11" for a system mvn
   - git+https://github.com/OWNER/sbx-kit-docker.git          # for Testcontainers
 sandboxOptions:
-  template: sbx-stack-base:0
+  template: sbx-stack-base:1
   pullPolicy: never
   skills: "off"
 ```
